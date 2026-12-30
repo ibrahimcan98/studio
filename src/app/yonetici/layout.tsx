@@ -24,6 +24,7 @@ import {
   Menu,
   PhoneCall,
   Megaphone,
+  Mails,
   Crown,
   Library,
   Gamepad2,
@@ -77,6 +78,7 @@ function AdminPortalLayout({ children }: { children: React.ReactNode }) {
     { id: 'grup-paketleri', href: '/yonetici/grup-paketleri', label: 'Grup Paketleri', icon: Users },
     { id: 'kullanicilar', href: '/yonetici/kullanicilar', label: 'Veliler', icon: Users },
     { id: 'aramalar', href: '/yonetici/aramalar', label: 'Aramalar', icon: PhoneCall },
+    { id: 'kampanya-gonder', href: '/yonetici/kampanya-gonder', label: 'Kampanya Gönder', icon: Mails },
     { id: 'ogrenciler', href: '/yonetici/ogrenciler', label: 'Öğrenciler', icon: Baby },
     { id: 'indirimler', href: '/yonetici/indirimler', label: 'İndirimler', icon: Ticket },
     { id: 'puan-merkezi', href: '/yonetici/puan-merkezi', label: 'Puan Merkezi', icon: Trophy },
@@ -93,7 +95,7 @@ function AdminPortalLayout({ children }: { children: React.ReactNode }) {
     },
     {
       title: 'İletişim & CRM',
-      items: ['inbox', 'aramalar']
+      items: ['inbox', 'aramalar', 'kampanya-gonder']
     },
     {
       title: 'Kullanıcı & Eğitim',
@@ -120,6 +122,7 @@ function AdminPortalLayout({ children }: { children: React.ReactNode }) {
         item.id === 'dashboard' || 
         item.id === 'analitik' ||
         item.id === 'finans' ||
+        item.id === 'kampanya-gonder' ||
         item.id === 'admin-yonetimi' || // Ensure it potentially stays if we are ultra admin
         userData.permissions.includes(item.id)
       );
