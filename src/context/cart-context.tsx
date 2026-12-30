@@ -3,6 +3,7 @@
 
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
 import { getExchangeRates } from '@/ai/flows/exchange-rate-flow';
+import { courseDiscounts } from '@/lib/package-pricing';
 import { useFirestore, useCollection, useMemoFirebase } from '@/firebase';
 import { collection, query, where } from 'firebase/firestore';
 
@@ -203,49 +204,9 @@ export const CartProvider = ({ children }: { children: ReactNode }) => {
         0
     );
 
-    const getItemDiscountBreakdown = (item: CartItem) => {
-        let manualDiscountPct = 0;
-        let publicDiscountPct = 0;
-        
-        const [courseId] = item.id.split('-');
-        const lessonsCount = parseInt(item.description.split(' ')[0]) || 0;
-
-        const isCouponMatching = (c: any) => {
-            const c_ids = Array.isArray(c.applicableCourseIds) ? c.applicableCourseIds : (c.applicableCourseId ? [c.applicableCourseId] : []);
-            const courseMatches = c_ids.length === 0 || c_ids.includes(courseId);
-            
-            const c_pkgs = Array.isArray(c.applicablePackages) 
-                ? c.applicablePackages.map((p: any) => Number(p)) 
-                : (c.applicablePackage ? [Number(c.applicablePackage)] : []);
-            
-            const packageMatches = c_pkgs.length === 0 || c_pkgs.includes(Number(lessonsCount));
-
-            return courseMatches && packageMatches;
-        };
-        
-        if (appliedCouponData && isCouponMatching(appliedCouponData)) {
-            if (appliedCouponData.discountType === 'fixed_amount' && appliedCouponData.discountAmount) {
-                manualDiscountPct = appliedCouponData.discountAmount / item.price;
-            } else if (appliedCouponData.discountPct) {
-                manualDiscountPct = appliedCouponData.discountPct;
-            }
-        }
-        
-        if (publicCoupons && publicCoupons.length > 0) {
-            const matchingPublicCoupons = publicCoupons.filter((c: any) => isCouponMatching(c));
-            
-            if (matchingPublicCoupons.length > 0) {
-                publicDiscountPct = Math.max(...matchingPublicCoupons.map((c: any) => {
-                    if (c.discountType === 'fixed_amount' && c.discountAmount) {
-                        return c.discountAmount / item.price;
-                    }
-                    return c.discountPct || 0;
-                }));
-            }
-        }
-        
-        return { publicPct: publicDiscountPct, manualPct: manualDiscountPct };
-    };
+    const getItemDiscountBreakdown = (item: CartItem) => courseDiscounts(
+        item.id.split('-')[0], parseInt(item.description, 10) || 0, item.price, publicCoupons ?? [], appliedCouponData
+    );
 
     const getItemDiscountPct = (item: CartItem) => {
         const bd = getItemDiscountBreakdown(item);

@@ -5,12 +5,14 @@ import { useState, useEffect } from 'react';
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardFooter } from "@/components/ui/card";
 import { Separator } from "@/components/ui/separator";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Trash2, ShoppingCart, ArrowLeft, CreditCard, Tag, Minus, Plus, XCircle, Loader2, Globe, Wallet } from "lucide-react";
 import Image from 'next/image';
 import Link from 'next/link';
 import { useCart, currencyDetails } from '@/context/cart-context';
+import { minorUnits } from '@/lib/package-pricing';
 import { useToast } from '@/hooks/use-toast';
 import { Badge } from '@/components/ui/badge';
 import { useUser, useFirestore, useMemoFirebase, useDoc, useCollection } from '@/firebase';
@@ -34,7 +36,7 @@ export default function SepetPage() {
     const { 
         cartItems, updateQuantity, removeFromCart, cartTotal, 
         applyStandardDiscount, discountAmount, publicDiscountAmount, manualDiscountAmount, getItemDiscountPct, finalTotal, appliedCoupon, appliedCouponData, referrerId,
-        removeCoupon, applyReferral, appliedReferralCode, removeReferral, clearCart, selectedCurrency, exchangeRates 
+        removeCoupon, applyReferral, appliedReferralCode, removeReferral, clearCart, selectedCurrency, setSelectedCurrency, exchangeRates
     } = useCart();
     
     const [coupon, setCoupon] = useState('');
@@ -71,11 +73,24 @@ export default function SepetPage() {
         }
     }, []);
 
-    const rate = exchangeRates[selectedCurrency] || 1;
+    const rate = exchangeRates[selectedCurrency];
+    const hasRate = Number.isFinite(rate) && rate > 0;
+    const currencies = Object.keys(currencyDetails).filter(code => exchangeRates[code] > 0 || code === selectedCurrency);
     const symbol = currencyDetails[selectedCurrency]?.symbol || selectedCurrency;
+    const currency = selectedCurrency.toLowerCase();
+    const items = cartItems.map(item => ({
+        name: item.name,
+        description: item.description,
+        quantity: item.quantity,
+        priceOriginalGbp: item.price,
+        priceFinal: hasRate && cartTotal > 0 ? item.price * (1 - (discountAmount + balanceUsedGbp) / cartTotal) * rate : 0,
+    }));
+    // Stripe rounds each unit before multiplying by quantity.
+    const amount = items.reduce((sum, item) => sum + minorUnits(item.priceFinal, currency) * item.quantity, 0)
+        / minorUnits(1, currency);
 
     const formatPrice = (priceGbp: number) => {
-        return (priceGbp * rate).toFixed(2);
+        return hasRate ? (priceGbp * rate).toFixed(2) : '—';
     };
 
     const handleApplyNormalCoupon = async () => {
@@ -204,15 +219,10 @@ export default function SepetPage() {
             return;
         }
 
-        if (!db) return;
-
+        if (!db || !hasRate || isProcessing) return;
         setIsProcessing(true);
-        const userDocRef = doc(db, "users", user.uid);
 
         try {
-            // Simulate payment processing delay
-            await new Promise(resolve => setTimeout(resolve, 1500));
-
             const totalLessonsToAdd = cartItems.reduce((total, item) => {
                 const lessonsText = item.description.split(' ')[0];
                 const lessons = parseInt(lessonsText, 10) || 0;
@@ -232,7 +242,7 @@ export default function SepetPage() {
                 userId: user.uid,
                 userName: user.displayName || 'Veli',
                 userEmail: user.email || '',
-                amount: payableTotalGbp * rate,
+                amount,
                 amountGbp: payableTotalGbp,
                 currency: selectedCurrency,
                 balanceUsedGbp: balanceUsedGbp,
@@ -242,12 +252,7 @@ export default function SepetPage() {
                 newPackages,
                 totalLessonsToAdd,
                 referrerId: referrerId || null,
-                items: cartItems.map(item => ({
-                    name: item.name,
-                    quantity: item.quantity,
-                    priceOriginalGbp: item.price,
-                    priceFinal: (item.price * (1 - (discountAmount + balanceUsedGbp)/cartTotal)) * rate
-                }))
+                items,
             });
 
             if (payableTotalGbp <= 0) {
@@ -275,27 +280,20 @@ export default function SepetPage() {
                return;
             }
 
-            clearCart();
-
-            // Stripe Checkout Oturumuna Yönlendirme
-            const totalDiscountAndBalance = discountAmount + balanceUsedGbp;
             const res = await fetch('/api/checkout_sessions', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
                 body: JSON.stringify({
-                    items: cartItems.map(item => ({
-                         ...item,
-                         price: (item.price * (1 - totalDiscountAndBalance/cartTotal)) * rate
-                    })),
-                    currency: selectedCurrency.toLowerCase(),
-                    customerEmail: user.email,
                     transactionId: txDoc.id,
+                    couponCode: appliedCoupon,
+                    referralCode: appliedReferralCode,
                     testEventCode: sessionStorage.getItem('fb_test_event_code') || ''
                 })
             });
             
             const data = await res.json();
             if (data.url) {
+                clearCart();
                 window.location.href = data.url;
             } else {
                 toast({ variant: 'destructive', title: 'Stripe Hatası', description: data.error || 'Ödeme sayfasına yönlendirilemedi.' });
@@ -324,10 +322,20 @@ export default function SepetPage() {
                             Güvenli Ödeme Çıkışı
                         </h1>
                     </div>
-                    <Badge variant="outline" className="w-fit h-8 px-3 gap-2 bg-white">
-                        <Globe className="w-3.5 h-3.5" />
-                        {currencyDetails[selectedCurrency]?.flag} {selectedCurrency}
-                    </Badge>
+                    <div className="space-y-1.5 sm:min-w-56">
+                        <Label htmlFor="checkout-currency" className="flex items-center gap-1.5">
+                            <Globe className="h-4 w-4" /> Ödeme para birimi
+                        </Label>
+                        <Select value={selectedCurrency} onValueChange={setSelectedCurrency} disabled={isProcessing}>
+                            <SelectTrigger id="checkout-currency" className="bg-white"><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                                {currencies.map(code => (
+                                    <SelectItem key={code} value={code}>{code} · {currencyDetails[code].name}</SelectItem>
+                                ))}
+                            </SelectContent>
+                        </Select>
+                        {!hasRate && <p role="status" className="text-sm text-amber-800">Kur bilgisi bekleniyor. Başka bir para birimi seçebilirsiniz.</p>}
+                    </div>
                 </div>
 
                 <div className="grid grid-cols-1 lg:grid-cols-3 gap-8 lg:gap-12">
@@ -438,7 +446,7 @@ export default function SepetPage() {
                                         <Separator />
                                         <div className="flex justify-between font-black text-xl text-primary">
                                             <span>Ödenecek Tutar</span>
-                                            <span>{symbol}{formatPrice(payableTotalGbp)}</span>
+                                            <span>{symbol}{hasRate ? amount.toFixed(2) : '—'}</span>
                                         </div>
                                     </div>
                                     <Separator />
@@ -509,11 +517,14 @@ export default function SepetPage() {
                                         )}
                                     </div>
                                 </CardContent>
-                                <CardFooter>
-                                    <Button className="w-full text-lg h-12 bg-indigo-600 hover:bg-indigo-700 text-white font-bold" disabled={cartItems.length === 0 || isProcessing} onClick={handleCheckout}>
+                                <CardFooter className="flex-col gap-2">
+                                    <Button className="w-full text-lg h-12 bg-indigo-600 hover:bg-indigo-700 text-white font-bold" disabled={cartItems.length === 0 || isProcessing || !hasRate} onClick={handleCheckout}>
                                         {isProcessing ? <Loader2 className="animate-spin mr-2" /> : <CreditCard className="mr-2" />}
                                         {isProcessing ? 'Yönlendiriliyor...' : 'Stripe ile Güvenli Öde'}
                                     </Button>
+                                    <p className="text-center text-xs leading-5 text-slate-600">
+                                        Ödeme seçenekleri ülkenize ve para birimine göre değişir. Banka onayı gereken ödemelerde dersler onaydan sonra eklenir.
+                                    </p>
                                 </CardFooter>
                             </Card>
                         </div>

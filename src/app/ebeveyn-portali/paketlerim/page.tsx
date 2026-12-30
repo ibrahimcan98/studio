@@ -26,7 +26,7 @@ import {
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
-import { useCart } from '@/context/cart-context';
+import { currencyDetails, useCart } from '@/context/cart-context';
 import { Progress } from '@/components/ui/progress';
 import { format } from 'date-fns';
 import { trackPixelEvent } from '@/components/analytics/FacebookPixel';
@@ -95,8 +95,8 @@ function PaketlerimPageContent() {
     const transactions = useMemo(() => {
         if (!transactionsRaw) return [];
         return [...transactionsRaw]
-            // Sadece tamamlanmış (completed) veya eksi kayıtları göster:
-            .filter((t: any) => t.status !== 'pending') 
+            // Hide abandoned carts while showing orders submitted to the bank.
+            .filter(t => t.status !== 'pending' || ['processing', 'failed'].includes(t.stripePaymentStatus))
             .sort((a: any, b: any) => (b.createdAt?.seconds || 0) - (a.createdAt?.seconds || 0));
     }, [transactionsRaw]);
 
@@ -153,16 +153,18 @@ function PaketlerimPageContent() {
             try {
                 const res = await fetch('/api/verify_payment', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${await user.getIdToken()}` },
                     body: JSON.stringify({ session_id: sessionId })
                 });
 
                 const data = await res.json();
-                
+                if (!isMounted) return;
+                if (!res.ok) throw new Error('Ödeme doğrulanamadı.');
+
                 if (data.success) {
                     toast({ 
                         title: 'Ödeme Alındı!', 
-                        description: 'Ödemeniz başarıyla alındı. Kurslarınız birkaç saniye içinde hesabınıza tanımlanacaktır.', 
+                        description: data.fulfilled ? 'Dersleriniz hesabınıza eklendi.' : 'Ödemeniz alındı. Hesabınız güncelleniyor.',
                         className: 'bg-green-500 text-white font-bold' 
                     });
 
@@ -170,12 +172,24 @@ function PaketlerimPageContent() {
                     trackPixelEvent('Purchase', {
                         // We use the Stripe session ID as event_id for deduplication
                     }, { eventID: sessionId });
+                } else if (data.status === 'processing') {
+                    toast({
+                        title: 'Ödeme onayı bekleniyor',
+                        description: 'Ödeme onaylanınca dersleriniz otomatik olarak eklenecek. Aynı paket için tekrar sipariş vermeyin.',
+                    });
+                } else {
+                    toast({ variant: 'destructive', title: 'Ödeme tamamlanamadı', description: 'Bu sipariş için ders eklenmedi.' });
                 }
-            } catch (error) {
-                console.error("Verification error:", error);
+            } catch {
+                if (isMounted) toast({
+                    title: 'Ödeme durumu doğrulanamadı',
+                    description: 'Tekrar ödeme yapmadan önce satın alma geçmişinizi kontrol edin.',
+                });
             } finally {
-                if (isMounted) setIsVerifyingPayment(false);
-                router.replace('/ebeveyn-portali/paketlerim');
+                if (isMounted) {
+                    setIsVerifyingPayment(false);
+                    router.replace('/ebeveyn-portali/paketlerim');
+                }
             }
         };
 
@@ -388,7 +402,7 @@ function PaketlerimPageContent() {
         return (
             <div className="flex flex-col min-h-[calc(100vh-80px)] items-center justify-center space-y-4">
                 <Loader2 className="h-16 w-16 animate-spin text-primary" />
-                {isVerifyingPayment && <p className="text-lg font-bold text-slate-800 animate-pulse">Ödemeniz doğrulanıyor ve kurslarınız yükleniyor, lütfen bekleyin...</p>}
+                {isVerifyingPayment && <p className="text-lg font-bold text-slate-800 animate-pulse">Ödeme durumunuz kontrol ediliyor…</p>}
             </div>
         );
     }
@@ -410,6 +424,13 @@ function PaketlerimPageContent() {
                         </p>
                     </div>
                 </div>
+
+                {transactions.some(tx => tx.stripePaymentStatus === 'processing') && (
+                    <div role="status" className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950">
+                        <p className="font-bold">Onay bekleyen ödemeniz var</p>
+                        <p>Havale seçtiyseniz Stripe’ın ödeme talimatlarını izleyin. Ödeme onaylandığında dersleriniz otomatik olarak eklenecek. Aynı paket için tekrar sipariş vermeyin.</p>
+                    </div>
+                )}
 
                 <div className="grid gap-8 lg:grid-cols-3">
                     
@@ -565,8 +586,7 @@ function PaketlerimPageContent() {
                                                         <td className="py-4 px-1.5 sm:px-4 md:px-6 text-right font-black text-slate-800 text-[10px] sm:text-sm whitespace-nowrap">
                                                             <div className="flex flex-col items-end gap-1">
                                                                 <span>
-                                                                    {tx.currency === 'EUR' || tx.amountEur !== undefined ? '€' : 
-                                                                     tx.currency === 'USD' ? '$' : '£'}
+                                                                    {currencyDetails[tx.currency]?.symbol ?? (tx.amountEur !== undefined ? '€' : '£')}
                                                                     {(tx.amount !== undefined ? tx.amount : (tx.amountGbp || tx.amountEur || tx.amount || 0)).toFixed(2)}
                                                                 </span>
                                                                 {(tx.amount === 0 || tx.amountGbp === 0) && (
@@ -577,7 +597,13 @@ function PaketlerimPageContent() {
                                                             </div>
                                                         </td>
                                                         <td className="py-4 px-1.5 sm:px-4 md:px-6 text-right">
-                                                            <Badge className="bg-emerald-100 text-emerald-700 border-none font-bold uppercase tracking-tight sm:tracking-wider text-[9px] sm:text-[10px] px-1 sm:px-2">Başarılı</Badge>
+                                                            {tx.stripePaymentStatus === 'processing' ? (
+                                                                <Badge className="bg-amber-100 text-amber-900 border-none text-[10px]">Onay bekleniyor</Badge>
+                                                            ) : tx.stripePaymentStatus === 'failed' ? (
+                                                                <Badge className="bg-rose-100 text-rose-800 border-none text-[10px]">Başarısız</Badge>
+                                                            ) : (
+                                                                <Badge className="bg-emerald-100 text-emerald-700 border-none font-bold uppercase tracking-tight sm:tracking-wider text-[9px] sm:text-[10px] px-1 sm:px-2">Başarılı</Badge>
+                                                            )}
                                                         </td>
                                                     </tr>
                                                 ))}
