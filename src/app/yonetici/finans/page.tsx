@@ -16,25 +16,13 @@ import {
 import { 
   TrendingUp, 
   TrendingDown,
-  DollarSign, 
   Receipt, 
   Users, 
   CreditCard, 
   Plus, 
   Trash2, 
-  Calendar as CalendarIcon, 
-  Filter, 
-  ChevronLeft, 
-  ChevronRight, 
   Loader2, 
-  ArrowUpRight, 
-  ArrowDownRight,
-  PieChart,
-  BarChart3,
   CheckCircle2,
-  AlertCircle,
-  HelpCircle,
-  Wallet
 } from 'lucide-react';
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -67,20 +55,10 @@ import {
 } from '@/components/ui/table';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { useToast } from '@/hooks/use-toast';
-import { 
-  format, 
-  startOfMonth, 
-  endOfMonth, 
-  startOfQuarter, 
-  endOfQuarter, 
-  startOfYear, 
-  endOfYear, 
-  addMonths, 
-  subMonths, 
-  parseISO,
-  isWithinInterval,
-  addMinutes
-} from 'date-fns';
+import { addMinutes, endOfMonth, format, parseISO, startOfMonth } from 'date-fns';
+import { FinancePeriodPicker, useFinancePeriod } from '@/components/admin/finance-period-picker';
+import { FinanceTimeline } from '@/components/admin/finance-timeline';
+import { financeMonthRow, financeTimelineMonths } from '@/lib/finance-periods';
 import { tr } from 'date-fns/locale';
 import { cn } from '@/lib/utils';
 import { historicalSales, HISTORICAL_PAYROLL, historicalPayrollFor, payrollName } from '@/lib/finance-history';
@@ -128,19 +106,7 @@ export default function AdminFinansPage() {
   }, []);
   const euroToGbp = exchangeRates ? 1 / exchangeRates.rates.EUR : NaN;
 
-  // Financial reporting starts in January 2026.
-  const [periodType, setPeriodType] = useState<'monthly' | 'quarterly' | 'half_yearly' | 'yearly' | 'since_january'>('monthly');
-  const [selectedHalf, setSelectedHalf] = useState('H1');
-  
-  // Selected Month (defaults to current date, minimum April 2026)
-  const [selectedMonth, setSelectedMonth] = useState<Date>(() => {
-    const now = new Date();
-    const january2026 = new Date(2026, 0, 1);
-    return now < january2026 ? january2026 : startOfMonth(now);
-  });
-
-  // Selected Quarter for quarterly view
-  const [selectedQuarter, setSelectedQuarter] = useState<string>('Q3-2026');
+  const { currentMonth, reportYear, cumulative, timelineYears, activeInterval, pickerProps } = useFinancePeriod();
 
   // Expense modal state
   const [isAddExpenseOpen, setIsAddExpenseOpen] = useState(false);
@@ -280,61 +246,7 @@ export default function AdminFinansPage() {
       const isPast = s.lastEndTime < now;
       return s.status === 'completed' || (s.status === 'booked' && isPast);
     });
-  }, [rawSlots]);
-
-  // Determine Active Date Interval based on Filter
-  const activeInterval = useMemo(() => {
-    const january1_2026 = new Date(2026, 0, 1, 0, 0, 0);
-
-    if (periodType === 'monthly') {
-      return {
-        start: startOfMonth(selectedMonth),
-        end: endOfMonth(selectedMonth),
-        label: format(selectedMonth, 'MMMM yyyy', { locale: tr })
-      };
-    }
-
-    if (periodType === 'quarterly') {
-      const [q, yearStr] = selectedQuarter.split('-');
-      const year = parseInt(yearStr, 10) || 2026;
-      let startMonth = 0;
-      if (q === 'Q1') startMonth = 0;
-      else if (q === 'Q2') startMonth = 3;
-      else if (q === 'Q3') startMonth = 6;
-      else if (q === 'Q4') startMonth = 9;
-
-      const qStart = new Date(year, startMonth, 1, 0, 0, 0);
-      return {
-        start: qStart,
-        end: endOfQuarter(qStart),
-        label: `${q} ${year} (${format(qStart, 'MMMM', { locale: tr })} - ${format(endOfQuarter(qStart), 'MMMM', { locale: tr })})`
-      };
-    }
-
-    if (periodType === 'half_yearly') {
-      const secondHalf = selectedHalf === 'H2';
-      return {
-        start: new Date(2026, secondHalf ? 6 : 0, 1),
-        end: endOfMonth(new Date(2026, secondHalf ? 11 : 5, 1)),
-        label: secondHalf ? 'Temmuz–Aralık 2026' : 'Ocak–Haziran 2026',
-      };
-    }
-    if (periodType === 'yearly') {
-      const yDate = new Date(2026, 0, 1);
-      return {
-        start: startOfYear(yDate),
-        end: endOfYear(yDate),
-        label: '2026 Yılı Toplamı'
-      };
-    }
-
-    // Cumulative 2026 reporting.
-    return {
-      start: january1_2026,
-      end: new Date(2026, 11, 31, 23, 59, 59),
-      label: "Ocak 2026'dan İtibaren (Kümülatif)"
-    };
-  }, [periodType, selectedMonth, selectedQuarter, selectedHalf]);
+  }, [rawSlots, currentMonth]);
 
   // Filtered Transactions in Active Interval (Gelir)
   const currentRevenueList = useMemo(() => {
@@ -349,14 +261,6 @@ export default function AdminFinansPage() {
   const totalRevenue = useMemo(() => {
     return currentRevenueList.reduce((sum: number, t: any) => sum + (t.amountGbp || 0), 0);
   }, [currentRevenueList]);
-
-  // Filtered Completed Sessions in Active Interval (Öğretmen Hak Edişleri)
-  const currentSessionsList = useMemo(() => {
-    return completedSessions.filter((s: any) => {
-      const date = s.firstStartTime;
-      return date >= activeInterval.start && date <= activeInterval.end;
-    });
-  }, [completedSessions, activeInterval]);
 
   // Teacher payout calculation for active interval
   const teacherPayoutsBreakdown = useMemo(() => {
@@ -390,59 +294,49 @@ export default function AdminFinansPage() {
   // Net Profit / Loss
   const netProfit = totalRevenue - totalAllExpenses;
   const profitMargin = totalRevenue > 0 ? (netProfit / totalRevenue) * 100 : 0;
+  const emptyPeriod = !currentRevenueList.length && !teacherPayoutsBreakdown.length && !currentExpensesList.length;
 
-  // Monthly Table Breakdown (Nisan 2026'dan itibaren aylar)
+  // Match the year in the mobile and desktop breakdowns to the period above.
   const monthlyTimeline = useMemo(() => {
-    const now = new Date();
-    const currentYear = now.getFullYear();
-    const currentMonth = now.getMonth();
-
-    // Start from April 2026 (month 3) up to the current month in 2026 (minimum September 2026)
-    const endMonth = currentYear === 2026 ? Math.max(currentMonth, 8) : 11;
-    const months: Date[] = [];
-    for (let m = 0; m <= endMonth; m++) {
-      months.push(new Date(2026, m, 1));
-    }
-
-    return months.map(mDate => {
+    return financeTimelineMonths(reportYear, cumulative).map(mDate => {
       const mStart = startOfMonth(mDate);
       const mEnd = endOfMonth(mDate);
 
       // Revenue for this month
-      const rev = transactions.filter((t: any) => {
+      const sales = transactions.filter((t: any) => {
         if (t.status === 'pending') return false;
         const d = t.createdAt?.toDate?.();
         return d && d >= mStart && d <= mEnd;
-      }).reduce((sum: number, t: any) => sum + (t.amountGbp || 0), 0);
+      });
 
       // Teacher payout for this month
-      const teachPayout = calculatePayouts(mStart, mEnd).reduce((sum, teacher) => sum + teacher.totalPayout, 0);
+      const payouts = calculatePayouts(mStart, mEnd);
 
       // General expenses for this month
-      const genExp = expenses.filter((e: any) => {
+      const general = expenses.filter((e: any) => {
         let d: Date | null = null;
         if (e.date?.toDate) d = e.date.toDate();
         else if (typeof e.date === 'string') d = parseISO(e.date);
         else if (e.createdAt?.toDate) d = e.createdAt.toDate();
         return d && d >= mStart && d <= mEnd;
-      }).reduce((sum: number, e: any) => sum + (e.amountGbp || e.amount || 0), 0);
+      });
 
-      const totalExp = teachPayout * euroToGbp + genExp;
-      const profit = rev - totalExp;
-      const margin = rev > 0 ? (profit / rev) * 100 : 0;
-
-      return {
-        monthDate: mDate,
-        monthName: format(mDate, 'MMMM yyyy', { locale: tr }),
-        revenue: rev,
-        teacherPayout: teachPayout * euroToGbp,
-        generalExpenses: genExp,
-        totalExpenses: totalExp,
-        netProfit: profit,
-        margin: margin
-      };
+      return financeMonthRow(
+        mDate,
+        sales.reduce((sum: number, t: any) => sum + (t.amountGbp || 0), 0),
+        payouts.reduce((sum, teacher) => sum + teacher.totalPayout, 0) * euroToGbp,
+        general.reduce((sum: number, e: any) => sum + (e.amountGbp || e.amount || 0), 0),
+        !sales.length && !payouts.length && !general.length,
+      );
     });
-  }, [transactions, completedSessions, expenses, teachersMap, rawTeachers, euroToGbp]);
+  }, [transactions, completedSessions, expenses, teachersMap, rawTeachers, euroToGbp, reportYear, cumulative]);
+
+  // A tab can be open across midnight on New Year's Eve. Keep the date of an existing draft.
+  const openExpenseForm = () => {
+    const today = format(new Date(), 'yyyy-MM-dd');
+    setExpenseForm(form => form.title || form.amount || form.notes ? form : { ...form, date: today });
+    setIsAddExpenseOpen(true);
+  };
 
   // Handle Add Expense
   const handleSaveExpense = async () => {
@@ -457,9 +351,14 @@ export default function AdminFinansPage() {
       return;
     }
 
+    const expenseDate = parseISO(expenseForm.date);
+    if (!Number.isFinite(expenseDate.getTime())) {
+      toast({ variant: 'destructive', title: 'Tarih eksik', description: 'Lütfen geçerli bir gider tarihi seçin.' });
+      return;
+    }
+
     setIsSubmittingExpense(true);
     try {
-      const expenseDate = new Date(expenseForm.date);
       const rate = expenseForm.currency === 'GBP' ? 1 : exchangeRates?.rates[expenseForm.currency];
       if (!rate) throw new Error('Gider kaydı için güncel kur bilgisi gerekli. Sayfayı yeniden yükleyin.');
       const calculatedGbp = Number((amountNum / rate).toFixed(2));
@@ -520,6 +419,7 @@ export default function AdminFinansPage() {
   };
 
   const isLoading = transactionsLoading || teachersLoading || slotsLoading || expensesLoading;
+  const showProfit = !isLoading && !emptyPeriod && !!exchangeRates;
 
   return (
     <div className="min-w-0 p-2 sm:p-6 md:p-8 space-y-6 sm:space-y-8 max-w-7xl mx-auto">
@@ -533,7 +433,7 @@ export default function AdminFinansPage() {
             <div>
               <h1 className="text-3xl font-black text-slate-900 tracking-tight">Kâr & Finans Yönetimi</h1>
               <p className="text-sm font-medium text-slate-500">
-                Ocak 2026'dan itibaren gelir, öğretmen maaşları / hak edişleri, giderler ve net kâr analizi.
+                Geliri, öğretmen hakedişlerini, giderleri ve net kârı seçilen döneme göre inceleyin.
               </p>
             </div>
           </div>
@@ -541,7 +441,7 @@ export default function AdminFinansPage() {
 
         <div className="flex items-center gap-3">
           <Button 
-            onClick={() => setIsAddExpenseOpen(true)}
+            onClick={openExpenseForm}
             className="rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white shadow-md shadow-emerald-600/20 h-11 px-5"
           >
             <Plus className="w-4 h-4 mr-2" />
@@ -550,125 +450,7 @@ export default function AdminFinansPage() {
         </div>
       </div>
 
-      {/* FILTER & PERIOD SELECTOR */}
-      <Card className="rounded-2xl border-slate-200 shadow-sm bg-white overflow-hidden">
-        <CardContent className="min-w-0 p-4 sm:p-6 flex flex-col xl:flex-row xl:items-center justify-between gap-4">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-black uppercase text-slate-400 mr-2 flex items-center gap-1.5">
-              <Filter className="w-3.5 h-3.5" /> Görünüm:
-            </span>
-            <Button
-              variant={periodType === 'monthly' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setPeriodType('monthly')}
-              className={cn("rounded-xl font-bold text-xs h-9", periodType === 'monthly' && "bg-slate-900 text-white")}
-            >
-              📅 Aylık
-            </Button>
-            <Button
-              variant={periodType === 'quarterly' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setPeriodType('quarterly')}
-              className={cn("rounded-xl font-bold text-xs h-9", periodType === 'quarterly' && "bg-slate-900 text-white")}
-            >
-              📊 Çeyreklik (Q)
-            </Button>
-            <Button variant={periodType === 'half_yearly' ? 'default' : 'outline'} size="sm"
-              onClick={() => setPeriodType('half_yearly')} className="rounded-xl font-bold text-xs h-9">
-              6 Aylık
-            </Button>
-            <Button
-              variant={periodType === 'yearly' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setPeriodType('yearly')}
-              className={cn("rounded-xl font-bold text-xs h-9", periodType === 'yearly' && "bg-slate-900 text-white")}
-            >
-              📈 Yıllık (2026)
-            </Button>
-            <Button
-              variant={periodType === 'since_january' ? 'default' : 'outline'}
-              size="sm"
-              onClick={() => setPeriodType('since_january')}
-              className={cn("rounded-xl font-bold text-xs h-9", periodType === 'since_january' && "bg-slate-900 text-white")}
-            >
-              🗓️ Ocak'tan Beri Toplam
-            </Button>
-          </div>
-
-          {/* DYNAMIC SELECTOR BASED ON PERIOD */}
-          <div className="flex min-w-0 w-full flex-wrap items-center gap-2 xl:w-auto xl:shrink-0">
-            {periodType === 'monthly' && (
-              <div className="flex min-w-0 w-full items-center gap-2 sm:w-auto">
-                <Button 
-                  variant="outline" 
-                  size="icon" 
-                  className="h-9 w-9 shrink-0 rounded-xl"
-                  onClick={() => setSelectedMonth(prev => subMonths(prev, 1))}
-                >
-                  <ChevronLeft className="w-4 h-4" />
-                </Button>
-                <Select 
-                  value={format(selectedMonth, 'yyyy-MM')} 
-                  onValueChange={(val) => setSelectedMonth(parseISO(`${val}-01`))}
-                >
-                  <SelectTrigger className="min-w-0 flex-1 sm:w-[180px] sm:flex-none h-9 rounded-xl font-bold text-xs whitespace-nowrap">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="2026-01">Ocak 2026</SelectItem>
-                    <SelectItem value="2026-02">Şubat 2026</SelectItem>
-                    <SelectItem value="2026-03">Mart 2026</SelectItem>
-                    <SelectItem value="2026-04">Nisan 2026</SelectItem>
-                    <SelectItem value="2026-05">Mayıs 2026</SelectItem>
-                    <SelectItem value="2026-06">Haziran 2026</SelectItem>
-                    <SelectItem value="2026-07">Temmuz 2026</SelectItem>
-                    <SelectItem value="2026-08">Ağustos 2026</SelectItem>
-                    <SelectItem value="2026-09">Eylül 2026</SelectItem>
-                    <SelectItem value="2026-10">Ekim 2026</SelectItem>
-                    <SelectItem value="2026-11">Kasım 2026</SelectItem>
-                    <SelectItem value="2026-12">Aralık 2026</SelectItem>
-                  </SelectContent>
-                </Select>
-                <Button 
-                  variant="outline" 
-                  size="icon" 
-                  className="h-9 w-9 shrink-0 rounded-xl"
-                  onClick={() => setSelectedMonth(prev => addMonths(prev, 1))}
-                >
-                  <ChevronRight className="w-4 h-4" />
-                </Button>
-              </div>
-            )}
-
-            {periodType === 'half_yearly' && (
-              <Select value={selectedHalf} onValueChange={setSelectedHalf}>
-                <SelectTrigger className="w-[220px] h-9 rounded-xl font-bold text-xs"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="H1">Ocak–Haziran 2026</SelectItem>
-                  <SelectItem value="H2">Temmuz–Aralık 2026</SelectItem>
-                </SelectContent>
-              </Select>
-            )}
-            {periodType === 'quarterly' && (
-              <Select value={selectedQuarter} onValueChange={setSelectedQuarter}>
-                <SelectTrigger className="w-[220px] h-9 rounded-xl font-bold text-xs">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="Q2-2026">Q2 2026 (Nisan - Haziran)</SelectItem>
-                  <SelectItem value="Q3-2026">Q3 2026 (Temmuz - Eylül)</SelectItem>
-                  <SelectItem value="Q4-2026">Q4 2026 (Ekim - Aralık)</SelectItem>
-                  <SelectItem value="Q1-2026">Q1 2026 (Ocak - Mart)</SelectItem>
-                </SelectContent>
-              </Select>
-            )}
-
-            <Badge variant="outline" className="min-h-9 h-auto max-w-full px-3 py-2 whitespace-normal break-words font-black text-slate-700 bg-slate-50 border-slate-200">
-              {activeInterval.label}
-            </Badge>
-          </div>
-        </CardContent>
-      </Card>
+      <FinancePeriodPicker {...pickerProps} />
 
       {/* KPI STATS CARDS */}
       <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-5">
@@ -732,29 +514,29 @@ export default function AdminFinansPage() {
         {/* NET KÂR / ZARAR */}
         <Card className={cn(
           "rounded-3xl border-2 shadow-md p-6 flex flex-col justify-between",
-          netProfit >= 0 ? "border-emerald-300 bg-emerald-50/40" : "border-rose-300 bg-rose-50/40"
+          !showProfit ? "border-slate-200 bg-white" : netProfit >= 0 ? "border-emerald-300 bg-emerald-50/40" : "border-rose-300 bg-rose-50/40"
         )}>
           <div className="flex items-center justify-between">
             <span className="text-xs font-black uppercase tracking-wider text-slate-600">
-              {netProfit >= 0 ? 'Net Kâr' : 'Net Zarar'}
+              {!showProfit ? 'Net Kâr / Zarar' : netProfit >= 0 ? 'Net Kâr' : 'Net Zarar'}
             </span>
-            <div className={cn(
+            {showProfit && <div className={cn(
               "w-10 h-10 rounded-2xl flex items-center justify-center font-black",
               netProfit >= 0 ? "bg-emerald-200 text-emerald-800" : "bg-rose-200 text-rose-800"
             )}>
               {netProfit >= 0 ? <TrendingUp className="w-5 h-5" /> : <TrendingDown className="w-5 h-5" />}
-            </div>
+            </div>}
           </div>
           <div className="mt-4">
-            <div className={cn("text-3xl font-black", netProfit >= 0 ? "text-emerald-700" : "text-rose-700")}>
-              {isLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : !exchangeRates ? '—' : `${netProfit >= 0 ? '+' : ''}£${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
+            <div className={cn("text-3xl font-black", !showProfit ? "text-slate-400" : netProfit >= 0 ? "text-emerald-700" : "text-rose-700")}>
+              {isLoading ? <Loader2 className="w-6 h-6 animate-spin" /> : !showProfit ? '—' : `${netProfit >= 0 ? '+' : ''}£${netProfit.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`}
             </div>
             <div className="flex items-center gap-2 mt-1">
               <Badge className={cn(
                 "text-[10px] font-black border-none px-2 py-0.5",
-                netProfit >= 0 ? "bg-emerald-200 text-emerald-800" : "bg-rose-200 text-rose-800"
+                !showProfit ? "bg-slate-100 text-slate-600" : netProfit >= 0 ? "bg-emerald-200 text-emerald-800" : "bg-rose-200 text-rose-800"
               )}>
-                {exchangeRates ? `%${profitMargin.toFixed(1)} Marj` : 'Kur bekleniyor'}
+                {isLoading ? 'Yükleniyor' : emptyPeriod ? 'Veri yok' : exchangeRates ? `%${profitMargin.toFixed(1)} Marj` : 'Kur bekleniyor'}
               </Badge>
               <span className="text-[10px] font-bold text-slate-500">
                 Toplam Gider: {exchangeRates ? `£${totalAllExpenses.toFixed(2)}` : '—'}
@@ -767,8 +549,8 @@ export default function AdminFinansPage() {
       {/* DETAILED CONTENT TABS */}
       <Tabs defaultValue="timeline" className="space-y-6">
         <TabsList className="bg-slate-100 p-1.5 rounded-2xl h-auto flex flex-wrap gap-1">
-          <TabsTrigger value="timeline" className="rounded-xl font-bold text-xs px-5 py-2.5 data-[state=active]:bg-white data-[state=active]:shadow-sm">
-            📈 Aylık Kâr Dökümü (Ocak'tan Beri)
+          <TabsTrigger value="timeline" className="max-w-full whitespace-normal rounded-xl font-bold text-xs px-3 sm:px-5 py-2.5 data-[state=active]:bg-white data-[state=active]:shadow-sm">
+            📈 Aylık Kâr Dökümü ({timelineYears})
           </TabsTrigger>
           <TabsTrigger value="teachers" className="rounded-xl font-bold text-xs px-5 py-2.5 data-[state=active]:bg-white data-[state=active]:shadow-sm">
             👩‍🏫 Öğretmen Hak Edişleri ({teacherPayoutsBreakdown.length})
@@ -781,97 +563,13 @@ export default function AdminFinansPage() {
           </TabsTrigger>
         </TabsList>
 
-        {/* TAB 1: MONTHLY TIMELINE TABLE (NİSAN 2026'DAN BERİ) */}
         <TabsContent value="timeline" className="min-w-0">
-          <Card className="min-w-0 rounded-3xl border-slate-200 shadow-sm overflow-hidden bg-white">
-            <CardHeader className="border-b border-slate-100 p-4 sm:p-6">
-              <CardTitle className="text-xl font-bold text-slate-900">2026 Aylık Kâr & Zarar Tablosu</CardTitle>
-              <CardDescription>
-                Ocak 2026 başlangıç alınarak aylık bazda gelir, öğretmen ödemeleri, operasyonel giderler ve net kâr analizi.
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="min-w-0 p-0">
-              <div className="grid min-w-0 gap-3 p-3 md:grid-cols-2 2xl:hidden sm:gap-4 sm:p-4">
-                {monthlyTimeline.map((item) => {
-                  const isPositive = item.netProfit >= 0;
-                  return (
-                    <article key={item.monthName} className="min-w-0 rounded-2xl border border-slate-200 p-4">
-                      <div className="flex items-start justify-between gap-3">
-                        <h3 className="min-w-0 break-words font-bold text-slate-900">{item.monthName}</h3>
-                        <Badge className={cn('shrink-0 border-none text-[10px] font-black', !exchangeRates ? 'bg-slate-100 text-slate-600' : isPositive ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800')}>
-                          {!exchangeRates ? 'Kur bekleniyor' : isPositive ? 'KÂR' : 'ZARAR'}
-                        </Badge>
-                      </div>
-                      <dl className="mt-4 grid grid-cols-2 gap-x-3 gap-y-4 text-sm">
-                        <div className="min-w-0"><dt className="text-xs text-slate-500">Gelir (Ciro)</dt><dd className="mt-1 break-words font-bold tabular-nums text-blue-700">£{item.revenue.toFixed(2)}</dd></div>
-                        <div className="min-w-0"><dt className="text-xs text-slate-500">Öğretmen Gideri (GBP)</dt><dd className="mt-1 break-words font-semibold tabular-nums text-purple-700">{exchangeRates ? `£${item.teacherPayout.toFixed(2)}` : '—'}</dd></div>
-                        <div className="min-w-0"><dt className="text-xs text-slate-500">Diğer Giderler</dt><dd className="mt-1 break-words font-semibold tabular-nums text-amber-700">{Number.isFinite(item.generalExpenses) ? `£${item.generalExpenses.toFixed(2)}` : '—'}</dd></div>
-                        <div className="min-w-0"><dt className="text-xs text-slate-500">Toplam Gider</dt><dd className="mt-1 break-words font-bold tabular-nums text-slate-700">{exchangeRates ? `£${item.totalExpenses.toFixed(2)}` : '—'}</dd></div>
-                      </dl>
-                      <dl className="mt-4 grid grid-cols-2 gap-3 border-t border-slate-100 pt-3">
-                        <div className="min-w-0"><dt className="text-xs text-slate-500">Net Kâr / Zarar</dt><dd className={cn('mt-1 break-words text-lg font-black tabular-nums', !exchangeRates ? 'text-slate-400' : isPositive ? 'text-emerald-600' : 'text-rose-600')}>{exchangeRates ? `${isPositive ? '+' : ''}£${item.netProfit.toFixed(2)}` : '—'}</dd></div>
-                        <div className="min-w-0"><dt className="text-xs text-slate-500">Kâr Marjı</dt><dd className="mt-1 font-bold tabular-nums text-slate-600">{exchangeRates ? `%${item.margin.toFixed(1)}` : '—'}</dd></div>
-                      </dl>
-                    </article>
-                  );
-                })}
-              </div>
-              <div className="hidden overflow-x-auto 2xl:block">
-              <Table>
-                <TableHeader className="bg-slate-50">
-                  <TableRow>
-                    <TableHead className="font-bold text-slate-700 py-4 pl-6">Ay</TableHead>
-                    <TableHead className="font-bold text-slate-700">Gelir (Ciro)</TableHead>
-                    <TableHead className="font-bold text-slate-700">Öğretmen Gideri (GBP)</TableHead>
-                    <TableHead className="font-bold text-slate-700">Diğer Giderler</TableHead>
-                    <TableHead className="font-bold text-slate-700">Toplam Gider</TableHead>
-                    <TableHead className="font-bold text-slate-700">Net Kâr / Zarar</TableHead>
-                    <TableHead className="font-bold text-slate-700">Kâr Marjı</TableHead>
-                    <TableHead className="font-bold text-slate-700 pr-6 text-right">Durum</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {monthlyTimeline.map((item, idx) => {
-                    const isPositive = item.netProfit >= 0;
-                    return (
-                      <TableRow key={idx} className="hover:bg-slate-50/70 border-b border-slate-100 transition-colors">
-                        <TableCell className="font-bold text-slate-800 py-4 pl-6">
-                          {item.monthName}
-                        </TableCell>
-                        <TableCell className="font-bold text-blue-700">
-                          £{item.revenue.toFixed(2)}
-                        </TableCell>
-                        <TableCell className="font-medium text-purple-700">
-                          {exchangeRates ? `£${item.teacherPayout.toFixed(2)}` : '—'}
-                        </TableCell>
-                        <TableCell className="font-medium text-amber-700">
-                          {Number.isFinite(item.generalExpenses) ? `£${item.generalExpenses.toFixed(2)}` : '—'}
-                        </TableCell>
-                        <TableCell className="font-bold text-slate-700">
-                          {exchangeRates ? `£${item.totalExpenses.toFixed(2)}` : '—'}
-                        </TableCell>
-                        <TableCell className={cn("font-black text-base", isPositive ? "text-emerald-600" : "text-rose-600")}>
-                          {exchangeRates ? `${isPositive ? '+' : ''}£${item.netProfit.toFixed(2)}` : '—'}
-                        </TableCell>
-                        <TableCell className="font-bold text-slate-600">
-                          {exchangeRates ? `%${item.margin.toFixed(1)}` : '—'}
-                        </TableCell>
-                        <TableCell className="pr-6 text-right">
-                          <Badge className={cn(
-                            "font-black text-[10px] px-2.5 py-1 uppercase border-none",
-                            isPositive ? "bg-emerald-100 text-emerald-800" : "bg-rose-100 text-rose-800"
-                          )}>
-                            {!exchangeRates ? 'Kur bekleniyor' : isPositive ? 'KÂR' : 'ZARAR'}
-                          </Badge>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-              </div>
-            </CardContent>
-          </Card>
+          <FinanceTimeline
+            monthlyTimeline={monthlyTimeline}
+            timelineYears={timelineYears}
+            activeInterval={activeInterval}
+            hasRates={!!exchangeRates}
+          />
         </TabsContent>
 
         {/* TAB 2: TEACHERS BREAKDOWN */}
@@ -945,7 +643,7 @@ export default function AdminFinansPage() {
                 </CardDescription>
               </div>
               <Button 
-                onClick={() => setIsAddExpenseOpen(true)}
+                onClick={openExpenseForm}
                 size="sm"
                 className="rounded-xl font-bold bg-emerald-600 hover:bg-emerald-700 text-white"
               >
